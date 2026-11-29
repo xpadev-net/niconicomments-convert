@@ -1,52 +1,53 @@
 import * as path from "node:path";
 import { app, BrowserWindow } from "electron";
 
-import type { ApiResponsesToBinaryDownloader } from "@/@types/response.binary-downloader";
+import type { ApiResponsesToBinaryDownloader } from "@/@types/response.binary-downloader.js";
 
-import { baseUrl } from "./context";
+import { baseUrl } from "./context.js";
 
-let binaryDownloaderWindow: BrowserWindow;
-
-let blockClose = false;
+let binaryDownloaderWindow: BrowserWindow | undefined;
 
 const createBinaryDownloaderWindow = async (): Promise<void> => {
-  binaryDownloaderWindow = new BrowserWindow({
+  const window = new BrowserWindow({
     width: 400,
     height: 200,
     resizable: false,
     webPreferences: {
-      preload: path.join(__dirname, "preload.js"),
+      preload: path.join(import.meta.dirname, "preload.cjs"),
       nodeIntegration: false,
       contextIsolation: true,
+      additionalArguments: ["--ipc-role=downloader"],
     },
   });
-  binaryDownloaderWindow.removeMenu();
+  binaryDownloaderWindow = window;
+  window.removeMenu();
+  window.on("closed", () => {
+    if (binaryDownloaderWindow !== window) return;
+    binaryDownloaderWindow = undefined;
+    app.quit();
+  });
 
   const appURL = `${baseUrl}?binary-downloader`;
 
-  await binaryDownloaderWindow.loadURL(appURL);
-  blockClose = true;
-  binaryDownloaderWindow.on("close", (e) => {
-    if (blockClose) {
-      e.preventDefault();
-    }
-  });
+  await window.loadURL(appURL);
 
-  if (!app.isPackaged) {
-    binaryDownloaderWindow.webContents.openDevTools();
+  if (!app.isPackaged && !window.isDestroyed()) {
+    window.webContents.openDevTools();
   }
 };
 const sendMessageToBinaryDownloader = (
   value: ApiResponsesToBinaryDownloader,
 ): void => {
+  if (!binaryDownloaderWindow || binaryDownloaderWindow.isDestroyed()) return;
   binaryDownloaderWindow.webContents.send("response", {
     ...value,
     target: "downloader",
   });
 };
 const closeBinaryDownloaderWindow = (): void => {
-  blockClose = false;
-  binaryDownloaderWindow.close();
+  const window = binaryDownloaderWindow;
+  binaryDownloaderWindow = undefined;
+  if (window && !window.isDestroyed()) window.close();
 };
 
 export {

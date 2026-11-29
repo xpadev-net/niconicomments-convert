@@ -1,31 +1,23 @@
 import type { V1Thread } from "@xpadev-net/niconicomments";
 
 import type {
-  ApiRequestFromRenderer,
-  ApiRequestsFromRenderer,
-} from "@/@types/request.renderer";
-import type {
-  ApiResponseToBinaryDownloader,
   ApiResponsesToBinaryDownloader,
-} from "@/@types/response.binary-downloader";
+  ApiResponseToBinaryDownloader,
+} from "@/@types/response.binary-downloader.js";
 import type {
-  ApiResponseToRenderer,
   ApiResponsesToRenderer,
-} from "@/@types/response.renderer";
+  ApiResponseToRenderer,
+} from "@/@types/response.renderer.js";
 
 import type {
-  ApiRequestFromController,
-  ApiRequestsFromController,
-} from "./request.controller";
-import type {
-  ApiResponseToController,
   ApiResponsesToController,
-} from "./response.controller";
+  ApiResponseToController,
+} from "./response.controller.js";
 
 declare global {
   interface Window {
     api: {
-      request: (data: ApiRequestType) => Promise<unknown>;
+      request: import("./ipc.js").IpcRequest;
       onResponse: (
         callback: (_: unknown, data: ApiResponseType) => void,
       ) => void;
@@ -35,9 +27,7 @@ declare global {
   }
 }
 
-type ApiRequestType =
-  | (ApiRequestsFromController & ApiRequestFromController)
-  | (ApiRequestsFromRenderer & ApiRequestFromRenderer);
+export type ApiRequestType = import("./ipc.js").Request;
 type ApiResponseType =
   | (ApiResponsesToController & ApiResponseToController)
   | (ApiResponsesToRenderer & ApiResponseToRenderer)

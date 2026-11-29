@@ -1,14 +1,14 @@
 {
   "compilerOptions": {
     "target": "ESNext",
-    "module": "commonjs",
+    "module": "NodeNext",
     "sourceMap": true,
     "strict": true,
     "outDir": "../build",
     "rootDir": "../",
-    "baseUrl": "../",
+    "moduleResolution": "nodenext",
     "paths": {
-      "@/*": ["src/*"]
+      "@/*": ["../src/*"]
     }
   },
   "include": ["*", "../src/@types/*.d.ts"]

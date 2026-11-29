@@ -1,139 +1,175 @@
-import type { CreateSessionRequest, V3MetadataBody } from "@/@types/niconico";
-import type { TDMCFormat } from "@/@types/queue";
-import type { SpawnResult } from "@/@types/spawn";
+import type {
+  CreateSessionRequest,
+  CreateSessionResponse,
+  V3MetadataBody,
+} from "@/@types/niconico.js";
+import type { TDMCFormat } from "@/@types/queue.js";
+import type { SpawnResult } from "@/@types/spawn.js";
 
-import { sendMessageToController } from "../../controller-window";
-import { typeGuard } from "../../type-guard";
-import { DownloadM3U8 } from "../../utils/ffmpeg";
-
-let stop: (() => void) | undefined;
+import { typeGuard } from "../../type-guard.js";
+import { DownloadM3U8 } from "../../utils/ffmpeg.js";
+import { withRequestTimeout } from "./request.js";
 
 const downloadDMC = async (
   metadata: V3MetadataBody,
   format: TDMCFormat,
   path: string,
   progress: (total: number, downloaded: number, eta: number) => void,
-): Promise<SpawnResult | undefined> => {
+  signal: AbortSignal,
+): Promise<SpawnResult> => {
+  signal.throwIfAborted();
   if (!typeGuard.niconico.v3DMC(metadata)) {
     if (typeGuard.niconico.v3DMS(metadata)) {
-      sendMessageToController({
-        title: "動画情報の取得に失敗しました",
-        message:
-          "DMC上に動画が見つかりませんでした\nDMSからの取得を試してみてください\nlib/niconico/dmc.ts / downloadDMC / invalid server",
-        type: "message",
-      });
-      return;
+      throw new Error(
+        "DMC上に動画が見つかりませんでした\nDMSからの取得を試してみてください",
+      );
     }
-    sendMessageToController({
-      title: "動画情報の取得に失敗しました",
-      message:
-        "未購入の有料動画などの可能性があります\nlib/niconico/dmc.ts / downloadDMC / invalid metadata",
-      type: "message",
-    });
-    return;
-  }
-  if (metadata.media.delivery.trackingId) {
-    const trackingReq = await fetch(
-      `https://nvapi.nicovideo.jp/v1/2ab0cbaa/watch?${new URLSearchParams({
-        t: metadata.media.delivery.trackingId,
-      }).toString()}`,
-      {
-        method: "GET",
-        headers: {
-          "X-Frontend-Id": "6",
-          "X-Frontend-Version": "0",
-        },
-      },
+    throw new Error(
+      "動画情報の取得に失敗しました。未購入の有料動画などの可能性があります",
     );
-    if (trackingReq.status !== 200) {
-      console.warn("動画のダウンロードに失敗する可能性があります");
+  }
+  let lastSession: CreateSessionResponse["data"] | undefined;
+  let downloader: ReturnType<typeof DownloadM3U8> | undefined;
+  const heartbeatController = new AbortController();
+  const heartbeatSignal = AbortSignal.any([signal, heartbeatController.signal]);
+  let heartbeatInterval: ReturnType<typeof setInterval> | undefined;
+  let heartbeatTask: Promise<void> | undefined;
+  let result: SpawnResult;
+  try {
+    if (metadata.media.delivery.trackingId) {
+      await withRequestTimeout(signal, async (requestSignal) => {
+        const trackingReq = await fetch(
+          `https://nvapi.nicovideo.jp/v1/2ab0cbaa/watch?${new URLSearchParams({
+            t: metadata.media.delivery.trackingId,
+          }).toString()}`,
+          {
+            signal: requestSignal,
+            method: "GET",
+            headers: {
+              "X-Frontend-Id": "6",
+              "X-Frontend-Version": "0",
+            },
+          },
+        );
+        // Tracking only needs the status; release its unused response body.
+        await trackingReq.body?.cancel();
+        if (trackingReq.status !== 200) {
+          console.warn("動画のダウンロードに失敗する可能性があります");
+        }
+      });
     }
-  }
-  const requestBody = createSessionCreateRequestBody(metadata, format);
-  const req = await fetch("https://api.dmc.nico/api/sessions?_format=json", {
-    method: "POST",
-    headers: {
-      Origin: "https://www.nicovideo.jp",
-      Referer: "https://www.nicovideo.jp",
-      "Content-Type": "text/plain;charset=UTF-8",
-    },
-    body: JSON.stringify(requestBody),
-  });
-  const res = (await req.json()) as unknown;
-  if (!typeGuard.niconico.CreateSessionResponse(res)) {
-    sendMessageToController({
-      title: "セッションの作成に失敗しました",
-      message:
-        "時間をおいて再度試してみてください\n解決しない場合は開発者までお問い合わせください\nlib/niconico/dmc.ts / downloadDMC / invalid session",
-      type: "message",
-    });
-    return;
-  }
-  let lastSession = res.data;
-  const heartbeatInterval = setInterval(() => {
-    void (async () => {
+    const requestBody = createSessionCreateRequestBody(metadata, format);
+    const res = await withRequestTimeout(signal, async (requestSignal) => {
       const req = await fetch(
-        `https://api.dmc.nico/api/sessions/${lastSession.session.id}?_format=json&_method=PUT`,
+        "https://api.dmc.nico/api/sessions?_format=json",
         {
+          signal: requestSignal,
           method: "POST",
           headers: {
             Origin: "https://www.nicovideo.jp",
             Referer: "https://www.nicovideo.jp",
             "Content-Type": "text/plain;charset=UTF-8",
           },
-          body: JSON.stringify(lastSession),
+          body: JSON.stringify(requestBody),
         },
       );
-      const res = (await req.json()) as unknown;
-      if (!typeGuard.niconico.CreateSessionResponse(res)) {
-        sendMessageToController({
-          title: "セッションの更新に失敗しました",
-          message:
-            "時間をおいて再度試してみてください\n解決しない場合は開発者までお問い合わせください\nlib/niconico/dmc.ts / downloadDMC / invalid session",
-          type: "message",
-        });
-        throw new Error("failed to renew session");
-      }
-      lastSession = res.data;
-    })();
-  }, 30 * 1000);
-
-  const { stop: _stop, promise } = DownloadM3U8(
-    ["-i", lastSession.session.content_uri, "-c", "copy", path, "-y"],
-    progress,
-  );
-  let cancelled = false;
-  stop = () => {
-    _stop();
-    cancelled = true;
-  };
-  try {
-    const result = await promise;
-    clearInterval(heartbeatInterval);
-    const delReq = await fetch(
-      `https://api.dmc.nico/api/sessions/${lastSession.session.id}?_format=json&_method=DELETE`,
-      {
-        method: "POST",
-        headers: {
-          Origin: "https://www.nicovideo.jp",
-          Referer: "https://www.nicovideo.jp",
-          "Content-Type": "text/plain;charset=UTF-8",
-        },
-        body: JSON.stringify(lastSession),
-      },
+      return (await req.json()) as unknown;
+    });
+    if (!typeGuard.niconico.CreateSessionResponse(res)) {
+      throw new Error(
+        "セッションの作成に失敗しました。時間をおいて再度試してみてください",
+      );
+    }
+    lastSession = res.data;
+    signal.throwIfAborted();
+    downloader = DownloadM3U8(
+      ["-i", lastSession.session.content_uri, "-c", "copy", path, "-y"],
+      progress,
     );
-    await delReq.json();
-    return result;
-  } catch (_e) {
-    if (!cancelled) {
-      sendMessageToController({
-        title: "動画のダウンロードに失敗しました",
-        message:
-          "時間をおいて再度試してみてください\n解決しない場合は開発者までお問い合わせください\nlib/niconico/dms.ts / downloadDMS / failed to download",
-        type: "message",
-      });
+    signal.addEventListener("abort", downloader.stop, { once: true });
+    signal.throwIfAborted();
+    const heartbeatFailure = new Promise<never>((_resolve, reject) => {
+      heartbeatInterval = setInterval(() => {
+        if (heartbeatTask || heartbeatSignal.aborted) return;
+        heartbeatTask = (async () => {
+          const session = lastSession;
+          if (!session) return;
+          const res = await withRequestTimeout(
+            heartbeatSignal,
+            async (requestSignal) => {
+              const req = await fetch(
+                `https://api.dmc.nico/api/sessions/${session.session.id}?_format=json&_method=PUT`,
+                {
+                  signal: requestSignal,
+                  method: "POST",
+                  headers: {
+                    Origin: "https://www.nicovideo.jp",
+                    Referer: "https://www.nicovideo.jp",
+                    "Content-Type": "text/plain;charset=UTF-8",
+                  },
+                  body: JSON.stringify(session),
+                },
+              );
+              return (await req.json()) as unknown;
+            },
+          );
+          heartbeatSignal.throwIfAborted();
+          if (!typeGuard.niconico.CreateSessionResponse(res)) {
+            throw new Error("セッションの更新に失敗しました");
+          }
+          lastSession = res.data;
+        })()
+          .catch(reject)
+          .finally(() => {
+            heartbeatTask = undefined;
+          });
+      }, 30 * 1000);
+    });
+    result = await Promise.race([downloader.promise, heartbeatFailure]);
+    signal.throwIfAborted();
+  } catch (error) {
+    downloader?.stop();
+    throw error;
+  } finally {
+    clearInterval(heartbeatInterval);
+    heartbeatController.abort();
+    // Drain the aborted heartbeat before deleting the session it was updating.
+    await heartbeatTask;
+    // Wait for ffmpeg to exit before the queue starts the next movie download.
+    await downloader?.promise.catch(() => {});
+    if (downloader) signal.removeEventListener("abort", downloader.stop);
+    if (lastSession) {
+      const session = lastSession;
+      try {
+        await withRequestTimeout(
+          // An already cancelled job still needs a bounded cleanup attempt.
+          signal.aborted ? undefined : signal,
+          async (requestSignal) => {
+            const req = await fetch(
+              `https://api.dmc.nico/api/sessions/${session.session.id}?_format=json&_method=DELETE`,
+              {
+                signal: requestSignal,
+                method: "POST",
+                headers: {
+                  Origin: "https://www.nicovideo.jp",
+                  Referer: "https://www.nicovideo.jp",
+                  "Content-Type": "text/plain;charset=UTF-8",
+                },
+                body: JSON.stringify(session),
+              },
+            );
+            await req.json();
+          },
+          5_000,
+        );
+      } catch (error) {
+        if (!signal.aborted)
+          console.warn("failed to delete DMC session", error);
+      }
     }
   }
+  signal.throwIfAborted();
+  return result;
 };
 
 const createSessionCreateRequestBody = (
@@ -211,8 +247,4 @@ const createSessionCreateRequestBody = (
   return sessionBody;
 };
 
-const interruptDMC = (): void => {
-  stop?.();
-};
-
-export { downloadDMC, interruptDMC };
+export { downloadDMC };

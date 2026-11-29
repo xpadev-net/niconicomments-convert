@@ -8,37 +8,33 @@ import {
   RadioGroup,
   Select,
 } from "@mui/material";
-import type { OpenDialogReturnValue } from "electron";
 import { useSetAtom } from "jotai";
 import type { ChangeEvent, FC } from "react";
 import { useLayoutEffect, useState } from "react";
-
 import type { BrowserProfile } from "@/@types/cookies";
 import type { UserData } from "@/@types/niconico";
-import type { AuthByCookieFile, AuthType } from "@/@types/setting";
+import type { AuthType } from "@/@types/setting";
 import { SelectField } from "@/components/select-field";
 import { isLoadingAtom } from "@/controller/atoms";
+import { runControllerTask } from "@/controller/task";
+
+import { getSetting } from "@/util/settings";
 
 import Styles from "./auth.module.scss";
 
 const AuthSetting: FC = () => {
   const setIsLoading = useSetAtom(isLoadingAtom);
-  const [authSetting, setAuthSetting] = useState<Partial<AuthType>>();
+  const [authSetting, setAuthSetting] = useState<AuthType>();
   const [availableProfiles, setAvailableProfiles] = useState<
     { profile: BrowserProfile; user: UserData; key: string }[]
   >([]);
   useLayoutEffect(() => {
-    void (async () => {
-      const data = (await window.api.request({
-        type: "getSetting",
-        key: "auth",
-        host: "controller",
-      })) as AuthType | undefined;
-      setAuthSetting(data ?? { type: "NoAuth" });
-      const profiles = (await window.api.request({
+    void runControllerTask(async () => {
+      setAuthSetting(await getSetting("auth"));
+      const profiles = await window.api.request({
         type: "getAvailableProfiles",
         host: "controller",
-      })) as { profile: BrowserProfile; user: UserData }[];
+      });
       setAvailableProfiles(
         profiles.map((item) => {
           return {
@@ -47,7 +43,7 @@ const AuthSetting: FC = () => {
           };
         }),
       );
-    })();
+    });
   }, []);
 
   const onAuthTypeChange = (e: ChangeEvent<HTMLInputElement>): void => {
@@ -61,9 +57,9 @@ const AuthSetting: FC = () => {
     }
   };
   const onSelectCookieFile = (): void => {
-    void (async () => {
+    void runControllerTask(async () => {
       setIsLoading(true);
-      const path = (await window.api.request({
+      const path = await window.api.request({
         type: "selectFile",
         host: "controller",
         pattern: [
@@ -76,15 +72,15 @@ const AuthSetting: FC = () => {
             extensions: ["*"],
           },
         ],
-      })) as OpenDialogReturnValue;
+      });
       const cookiePath = path.filePaths[0];
       if (path.canceled || !cookiePath) {
         setIsLoading(false);
         return;
       }
-      setAuthSetting({ ...authSetting, path: cookiePath } as AuthByCookieFile);
+      setAuthSetting({ type: "cookie", path: cookiePath });
       setIsLoading(false);
-    })();
+    }, setIsLoading);
   };
   const onAuthBrowserChange = (name: string): void => {
     setAuthSetting({
@@ -99,19 +95,15 @@ const AuthSetting: FC = () => {
     });
   };
   const onReset = (): void => {
-    void (async () => {
+    void runControllerTask(async () => {
       setIsLoading(true);
-      const data = (await window.api.request({
-        type: "getSetting",
-        key: "auth",
-        host: "controller",
-      })) as AuthType | undefined;
-      setAuthSetting(data ?? { type: "NoAuth" });
+      setAuthSetting(await getSetting("auth"));
       setIsLoading(false);
-    })();
+    }, setIsLoading);
   };
   const onSave = (): void => {
-    void (async () => {
+    void runControllerTask(async () => {
+      if (!authSetting) return;
       setIsLoading(true);
       await window.api.request({
         type: "setSetting",
@@ -120,7 +112,7 @@ const AuthSetting: FC = () => {
         host: "controller",
       });
       setIsLoading(false);
-    })();
+    }, setIsLoading);
   };
 
   if (!authSetting) return null;
@@ -193,4 +185,5 @@ const AuthSetting: FC = () => {
     </div>
   );
 };
+
 export { AuthSetting };
