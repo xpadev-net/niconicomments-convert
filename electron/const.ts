@@ -1,6 +1,7 @@
 import type { FfmpegOptions } from "@/@types/ffmpeg.js";
 
-const defaultOptions: FfmpegOptions = {
+// Keep the persisted v1 template stable for settings migration.
+const v1Options: FfmpegOptions = {
   sws_flags: "spline+accurate_rnd+full_chroma_int",
   "b:v": "0",
   crf: "30",
@@ -15,4 +16,6 @@ const defaultOptions: FfmpegOptions = {
   r: "{FPS}",
 };
 
-export { defaultOptions };
+const defaultOptions: FfmpegOptions = { ...v1Options, "map:a": "0:a?" };
+
+export { defaultOptions, v1Options };

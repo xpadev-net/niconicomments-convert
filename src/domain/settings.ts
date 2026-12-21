@@ -1,9 +1,9 @@
-import { defaultOptions } from "../../electron/const.js";
+import { defaultOptions, v1Options } from "../../electron/const.js";
 import type { BrowserProfile } from "../@types/cookies.js";
 import type { AppSettings, AuthType } from "../@types/setting.js";
 import { isRecord, ValidationError } from "./validation.js";
 
-const settingsVersion = 1;
+const settingsVersion = 2;
 const getDefaultSettings = (): AppSettings => ({
   auth: { type: "NoAuth" },
   ffmpegOptions: { ...defaultOptions },
@@ -83,7 +83,7 @@ const parseSetting = <K extends keyof AppSettings>(
 };
 
 // Version 0 is the existing flat, unversioned store. Preserve valid settings,
-// replace invalid/missing settings independently, then persist version 1.
+// replace invalid/missing settings independently, then persist the current version.
 // Numeric FFmpeg option values from old files become strings during migration
 // only; new writes must already satisfy the current schema.
 const migrateSettings = (input: unknown) => {
@@ -108,6 +108,16 @@ const migrateSettings = (input: unknown) => {
     );
   }
   const defaults = getDefaultSettings();
+  // Version 1 persisted defaults too. Upgrade only the exact stock template.
+  if ((legacy || raw.settingsVersion === 1) && isRecord(ffmpegOptions)) {
+    const saved = ffmpegOptions;
+    if (
+      Object.keys(saved).length === Object.keys(v1Options).length &&
+      Object.entries(v1Options).every(([key, value]) => saved[key] === value)
+    ) {
+      ffmpegOptions = defaults.ffmpegOptions;
+    }
+  }
   const restore = <K extends keyof AppSettings>(key: K, value: unknown) =>
     validators[key](value) ? value : defaults[key];
   return {

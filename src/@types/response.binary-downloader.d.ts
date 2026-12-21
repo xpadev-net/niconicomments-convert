@@ -4,7 +4,7 @@ export type ApiResponseToBinaryDownloader = {
 export type ApiResponseDownloadProgress = {
   type: "downloadProgress";
   name: string;
-  progress: number;
+  progress: number | null;
 };
 
 export type ApiResponsesToBinaryDownloader = ApiResponseDownloadProgress;
