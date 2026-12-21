@@ -98,6 +98,13 @@ const assetHarness = (t, options = {}) => {
     windows = [];
   const permissions = [];
   const signal = new AbortController();
+  const download = async (url, init) => {
+    assert.ok(init.signal instanceof AbortSignal);
+    downloads.push(url);
+    return options.fetch
+      ? options.fetch(url, init)
+      : new Response("ffmpeg version 6.1");
+  };
   const api = load(
     "assets.js",
     {
@@ -134,16 +141,12 @@ const assetHarness = (t, options = {}) => {
       },
       "node:os": { arch: () => options.arch ?? "x64" },
       ...(options.imports ?? {}),
-      undici: {},
+      undici: options.undici ?? { fetch: download },
     },
     {
-      process: { platform: options.platform ?? "darwin", env: {} },
-      fetch: async (url, init) => {
-        assert.ok(init.signal instanceof AbortSignal);
-        downloads.push(url);
-        return options.fetch
-          ? options.fetch(url, init)
-          : new Response("ffmpeg version 6.1");
+      process: {
+        platform: options.platform ?? "darwin",
+        env: options.env ?? {},
       },
       console: { warn() {} },
     },
@@ -163,6 +166,52 @@ const cache = (harness, name, content = "ffmpeg version 6.1") => {
   fs.mkdirSync(harness.binPath, { recursive: true });
   fs.writeFileSync(harness[`${name}Path`], content);
 };
+
+test("proxy downloads use the same Undici implementation as their dispatcher", async (t) => {
+  const { fetch, MockAgent } = require("undici");
+  const env = {
+    ALL_PROXY: "http://fallback.invalid",
+    HTTPS_PROXY: "http://preferred.invalid",
+  };
+  let config;
+  const h = assetHarness(t, {
+    env,
+    undici: {
+      fetch: (url, init) => {
+        assert.ok(init.dispatcher instanceof MockAgent);
+        return fetch(url, init);
+      },
+      EnvHttpProxyAgent: class extends MockAgent {
+        constructor(options) {
+          super();
+          config = options;
+          this.disableNetConnect();
+          t.after(() => this.close());
+          this.get("https://github.com")
+            .intercept({ path: /.*/ })
+            .reply(200, "ffmpeg version 6.1")
+            .times(2);
+        }
+      },
+    },
+  });
+  await h.run();
+  assert.equal(config.httpProxy, env.ALL_PROXY);
+  assert.equal(config.httpsProxy, env.HTTPS_PROXY);
+  assert.deepEqual(h.windows, ["open", "close"]);
+});
+
+test("invalid proxy configuration never falls back to a direct download", async (t) => {
+  const h = assetHarness(t, {
+    env: { HTTPS_PROXY: "invalid" },
+    undici: {
+      EnvHttpProxyAgent: require("undici").EnvHttpProxyAgent,
+      fetch: () => assert.fail("unexpected direct fetch"),
+    },
+  });
+  await assert.rejects(h.run(), /プロキシ/);
+  assert.deepEqual(h.windows, ["open", "close"]);
+});
 
 for (const stage of ["headers", "body"]) {
   test(`idle ${stage} timeout closes preparation and allows retry`, async (t) => {
@@ -493,6 +542,7 @@ test("unsupported platforms fail during preparation rather than module loading",
 const startupHarness = (
   prepare,
   showDialog = async () => ({ response: 1 }),
+  openController = () => {},
 ) => {
   const app = new EventEmitter();
   const dialogs = [],
@@ -519,8 +569,9 @@ const startupHarness = (
     "./assets": { onStartUp: prepare },
     "./updater.js": { initUpdateCheck: async () => {} },
     "./controller-window": {
-      createControllerWindow: () => {
+      createControllerWindow: async () => {
         controllers++;
+        return openController();
       },
     },
     "./lib/log": {
@@ -540,6 +591,87 @@ const startupHarness = (
     },
   };
 };
+
+test("controller navigation failure is retried before startup completes", async () => {
+  const pending = deferred();
+  let attempts = 0;
+  const h = startupHarness(
+    async () => {},
+    async () => ({ response: 0 }),
+    () => (++attempts === 1 ? pending.promise : Promise.resolve()),
+  );
+  const task = h.startApplication();
+  await tick();
+  h.app.emit("window-all-closed");
+  assert.equal(h.quits, 0);
+  pending.reject(new Error("ERR_FILE_NOT_FOUND"));
+  await task;
+  assert.equal(h.controllers, 2);
+  assert.match(h.dialogs[0].message, /メイン画面/);
+  assert.match(h.dialogs[0].detail, /ERR_FILE_NOT_FOUND/);
+});
+
+test("quitting while the controller loads suppresses retry and activation", async () => {
+  const pending = deferred();
+  const h = startupHarness(
+    async () => {},
+    undefined,
+    () => pending.promise,
+  );
+  const task = h.startApplication();
+  await tick();
+  h.app.quit();
+  pending.reject(new Error("aborted navigation"));
+  await task;
+  h.app.emit("activate");
+  assert.equal(h.controllers, 1);
+  assert.equal(h.dialogs.length, 0);
+  assert.equal(h.quits, 1);
+});
+
+test("failed reactivation leaves no windowless application", async () => {
+  let attempts = 0;
+  const h = startupHarness(
+    async () => {},
+    undefined,
+    async () => {
+      if (++attempts > 1) throw new Error("failed to reopen");
+    },
+  );
+  await h.startApplication();
+  h.app.emit("activate");
+  await tick();
+  assert.equal(h.quits, 1);
+  assert.equal(h.errors.length, 1);
+});
+
+test("failed controller windows are destroyed and late notifications are ignored", async () => {
+  let window;
+  class Controller extends EventEmitter {
+    constructor() {
+      super();
+      window = this;
+    }
+    removeMenu() {}
+    isDestroyed() {
+      return !!this.destroyed;
+    }
+    destroy() {
+      this.destroyed = true;
+    }
+    async loadURL() {
+      throw new Error("load failed");
+    }
+  }
+  const api = load("controller-window.js", {
+    electron: { app: { isPackaged: true }, BrowserWindow: Controller },
+    "./context": { baseUrl: "file:///missing" },
+    "./queue": { isConversionProcessing: () => false },
+  });
+  await assert.rejects(api.createControllerWindow(), /load failed/);
+  assert.ok(window.destroyed);
+  assert.doesNotThrow(() => api.sendMessageToController({ type: "progress" }));
+});
 
 test("activation and closing the preparation window cannot open the controller or quit early", async () => {
   const pending = deferred();

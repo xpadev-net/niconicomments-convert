@@ -72,7 +72,11 @@ const analyzeMovieFile = async (
       "quiet",
       "-print_format",
       "json",
-      "-show_streams",
+      // Exclude cover art and avoid using the duration of a later audio track.
+      "-select_streams",
+      "V:0",
+      "-show_entries",
+      "stream=width,height,duration:format=duration",
     ]).promise;
   } catch (e: unknown) {
     const error = e instanceof ProcessError ? e : undefined;
@@ -121,22 +125,15 @@ const analyzeMovieFile = async (
       },
     };
   }
-  let width = 0;
-  let height = 0;
-  let duration = 0;
-  for (const stream of metadata.streams) {
-    if (stream.width) {
-      width = stream.width;
-    }
-    if (stream.height) {
-      height = stream.height;
-    }
-    const streamDuration =
-      typeof stream.duration === "string"
-        ? Number(stream.duration)
-        : stream.duration;
-    if (isPositiveFinite(streamDuration)) duration = streamDuration;
-  }
+  const video = metadata.streams[0];
+  const { width, height } = video ?? {};
+  const parseDuration = (value: unknown) =>
+    typeof value === "string" ? Number(value) : value;
+  const streamDuration = parseDuration(video?.duration);
+  // Matroska and WebM often expose duration only on the container.
+  const duration = isPositiveFinite(streamDuration)
+    ? streamDuration
+    : parseDuration(metadata.format?.duration);
   if (
     !isPositiveFinite(height) ||
     !isPositiveFinite(width) ||

@@ -20,6 +20,7 @@ const startApplication = async (): Promise<void> => {
   });
   app.on("will-quit", () => {
     state = "quitting";
+    preparation.abort();
   });
   app.on("window-all-closed", () => {
     // Closing the preparation window is also part of success and retry cleanup.
@@ -27,17 +28,23 @@ const startApplication = async (): Promise<void> => {
   });
   app.on("activate", () => {
     if (state === "ready" && BrowserWindow.getAllWindows().length === 0) {
-      createControllerWindow();
+      void createControllerWindow().catch((error) => {
+        logger.error("Failed to reopen controller:", error);
+        if (!preparation.signal.aborted) app.quit();
+      });
     }
   });
 
   try {
     await app.whenReady();
     while (!preparation.signal.aborted) {
+      let loadingController = false;
       try {
         await onStartUp(preparation.signal);
         if (preparation.signal.aborted) return;
-        createControllerWindow();
+        loadingController = true;
+        await createControllerWindow();
+        if (preparation.signal.aborted) return;
         state = "ready";
         void initUpdateCheck();
         return;
@@ -47,7 +54,9 @@ const startApplication = async (): Promise<void> => {
         const { response } = await dialog.showMessageBox({
           type: "error",
           title: "起動準備に失敗しました",
-          message: "必要なファイルを準備できませんでした。",
+          message: loadingController
+            ? "メイン画面を読み込めませんでした。"
+            : "必要なファイルを準備できませんでした。",
           detail: `${error instanceof Error ? error.message : String(error)}\n\nネットワーク接続や保存先の書き込み権限を確認して、再試行してください。`,
           buttons: ["再試行", "終了"],
           defaultId: 0,

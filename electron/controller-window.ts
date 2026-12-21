@@ -7,9 +7,10 @@ import type { ApiResponsesToController } from "@/@types/response.controller.js";
 import { baseUrl } from "./context.js";
 import { isConversionProcessing } from "./queue.js";
 
-let controllerWindow: BrowserWindow;
-const createControllerWindow = (): void => {
-  controllerWindow = new BrowserWindow({
+let controllerWindow: BrowserWindow | undefined;
+const createControllerWindow = async (): Promise<void> => {
+  const window = new BrowserWindow({
+    show: false,
     width: 800,
     height: 600,
     webPreferences: {
@@ -19,19 +20,21 @@ const createControllerWindow = (): void => {
       additionalArguments: ["--ipc-role=controller"],
     },
   });
-  controllerWindow.removeMenu();
-  controllerWindow.on("close", (e) => {
-    if (isConversionProcessing()) {
-      e.preventDefault();
+  controllerWindow = window;
+  try {
+    window.removeMenu();
+    window.on("close", (e) => {
+      if (isConversionProcessing()) e.preventDefault();
+    });
+    await window.loadURL(baseUrl);
+    if (window.isDestroyed()) {
+      throw new Error("メイン画面の読み込み中にウィンドウが閉じられました。");
     }
-  });
-
-  const appURL = `${baseUrl}`;
-
-  void controllerWindow.loadURL(appURL);
-
-  if (!app.isPackaged) {
-    controllerWindow.webContents.openDevTools();
+    window.show();
+    if (!app.isPackaged) window.webContents.openDevTools();
+  } catch (error) {
+    if (!window.isDestroyed()) window.destroy();
+    throw error;
   }
 };
 const isControllerSender = (sender: WebContents): boolean =>
@@ -40,6 +43,7 @@ const isControllerSender = (sender: WebContents): boolean =>
   controllerWindow.webContents === sender;
 
 const sendMessageToController = (value: ApiResponsesToController): void => {
+  if (!controllerWindow || controllerWindow.isDestroyed()) return;
   controllerWindow.webContents.send("response", {
     ...value,
     target: "controller",
