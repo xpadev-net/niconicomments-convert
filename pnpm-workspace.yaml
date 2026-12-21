@@ -32,7 +32,7 @@ overrides:
   tar@<7.5.22: ^8.0.0
   # node-gyp pipes into extract() and sqlite3 uses sync: true, both removed in tar 8.
   node-gyp@12>tar: ^7.5.22
-  sqlite3@6>tar: ^7.5.22
+  sqlite3@6>tar: ^8.0.0
   shell-quote@<1.11.0: ^1.11.0
   '@xmldom/xmldom@<0.8.15': ^0.8.15
   fast-uri@<3.1.9: ^4.0.0
