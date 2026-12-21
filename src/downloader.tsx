@@ -29,16 +29,18 @@ const Downloader: FC = () => {
     <div className={Styles.wrapper}>
       <p>必要なファイルをダウンロードしています...</p>
       <p>環境によっては数分かかる場合があります</p>
-      <p>{progress?.name}をダウンロード中...</p>
+      <p>{progress ? `${progress.name}をダウンロード中...` : "接続中..."}</p>
       <div className={Styles.progressWrapper}>
         <LinearProgress
-          variant={"determinate"}
+          variant={progress?.progress == null ? "indeterminate" : "determinate"}
           value={(progress?.progress ?? 0) * 100}
           className={Styles.progress}
         />
-        <span className={Styles.text}>
-          {Math.floor((progress?.progress ?? 0) * 100)}%
-        </span>
+        {progress?.progress != null && (
+          <span className={Styles.text}>
+            {Math.floor(progress.progress * 100)}%
+          </span>
+        )}
       </div>
     </div>
   );

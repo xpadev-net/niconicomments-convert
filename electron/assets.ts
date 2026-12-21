@@ -134,38 +134,14 @@ const downloadFile = async (
   path: string,
   signal: AbortSignal,
 ): Promise<void> => {
-  let response: Response;
-  try {
-    response = await fetch(url, { ...getFetchInit(), signal });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Failed to download ${name}: ${message}`, { cause: error });
-  }
-  if (!response.ok || !response.body) {
-    throw new Error(
-      `Failed to download ${name}: ${response.status} ${response.statusText}`,
-    );
-  }
-  const totalRaw = Number(response.headers.get("content-length"));
-  const total =
-    Number.isFinite(totalRaw) && Number.isInteger(totalRaw) && totalRaw > 0
-      ? totalRaw
-      : undefined;
-  const canReportProgress = total !== undefined;
-  let loaded = 0;
-  const stream = Readable.fromWeb(response.body as ReadableStream<Uint8Array>);
-  stream.on("data", (chunk: Buffer) => {
-    loaded += chunk.byteLength;
-    if (!canReportProgress) return;
-    sendMessageToBinaryDownloader({
-      type: "downloadProgress",
-      name: name,
-      progress: Math.min(loaded / total, 1),
-    });
+  sendMessageToBinaryDownloader({
+    type: "downloadProgress",
+    name,
+    progress: null,
   });
   const temporaryPath = `${path}.${randomUUID()}.part${ext}`;
   try {
-    await pipeline(stream, fs.createWriteStream(temporaryPath), { signal });
+    await transferFile(name, url, temporaryPath, signal);
     if (process.platform === "darwin") {
       await fs.promises.chmod(temporaryPath, 0o755);
     }
@@ -186,6 +162,59 @@ const downloadFile = async (
         error,
       );
     });
+  }
+};
+
+const transferFile = async (
+  name: string,
+  url: string,
+  temporaryPath: string,
+  parent: AbortSignal,
+): Promise<void> => {
+  const idle = new AbortController();
+  const signal = AbortSignal.any([parent, idle.signal]);
+  let timer: NodeJS.Timeout | undefined;
+  const resetDeadline = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => idle.abort(), 60_000);
+  };
+  resetDeadline();
+  try {
+    const response = await fetch(url, { ...getFetchInit(), signal });
+    if (!response.ok || !response.body) {
+      void response.body?.cancel().catch((error) => {
+        console.warn("Failed to cancel error response", error);
+      });
+      throw new Error(`${response.status} ${response.statusText}`);
+    }
+    resetDeadline();
+    const total = Number(response.headers.get("content-length"));
+    let loaded = 0;
+    const stream = Readable.fromWeb(
+      response.body as ReadableStream<Uint8Array>,
+    );
+    stream.on("data", (chunk: Buffer) => {
+      resetDeadline();
+      loaded += chunk.byteLength;
+      if (!Number.isSafeInteger(total) || total <= 0) return;
+      sendMessageToBinaryDownloader({
+        type: "downloadProgress",
+        name,
+        progress: Math.min(loaded / total, 1),
+      });
+    });
+    await pipeline(stream, fs.createWriteStream(temporaryPath), { signal });
+  } catch (error) {
+    parent.throwIfAborted();
+    if (idle.signal.aborted) {
+      throw new Error(`${name} のダウンロードがタイムアウトしました。`, {
+        cause: error,
+      });
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Failed to download ${name}: ${message}`, { cause: error });
+  } finally {
+    clearTimeout(timer);
   }
 };
 

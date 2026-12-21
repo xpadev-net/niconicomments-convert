@@ -6,6 +6,30 @@ const validation = require("../build/src/domain/validation");
 const { getDefaultSettings, migrateSettings, parseSetting, settingsVersion } =
   settings;
 
+test("only the old stock FFmpeg template upgrades to optional audio", () => {
+  const current = getDefaultSettings().ffmpegOptions;
+  assert.equal(current["map:a"], "0:a?");
+  const previous = { ...current, "map:a": "0:a" };
+  for (const version of [undefined, 0, 1, settingsVersion]) {
+    for (const options of [
+      previous,
+      { ...previous, crf: "21" },
+      { "map:a": "0:a" },
+    ]) {
+      const migrated = migrateSettings({
+        settingsVersion: version,
+        ffmpegOptions: options,
+      });
+      assert.deepEqual(
+        migrated.ffmpegOptions,
+        version !== settingsVersion && options === previous ? current : options,
+      );
+      assert.deepEqual(migrateSettings(migrated), migrated);
+    }
+  }
+  assert.equal(previous["map:a"], "0:a");
+});
+
 test("unversioned settings migrate without losing user choices and migration is idempotent", () => {
   const legacy = {
     auth: { type: "cookie", path: "/cookies.txt" },

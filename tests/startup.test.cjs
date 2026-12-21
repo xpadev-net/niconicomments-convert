@@ -139,7 +139,7 @@ const assetHarness = (t, options = {}) => {
     {
       process: { platform: options.platform ?? "darwin", env: {} },
       fetch: async (url, init) => {
-        assert.equal(init.signal, signal.signal);
+        assert.ok(init.signal instanceof AbortSignal);
         downloads.push(url);
         return options.fetch
           ? options.fetch(url, init)
@@ -163,6 +163,81 @@ const cache = (harness, name, content = "ffmpeg version 6.1") => {
   fs.mkdirSync(harness.binPath, { recursive: true });
   fs.writeFileSync(harness[`${name}Path`], content);
 };
+
+for (const stage of ["headers", "body"]) {
+  test(`idle ${stage} timeout closes preparation and allows retry`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const started = deferred();
+    let stall = true;
+    const h = assetHarness(t, {
+      fetch: async (_, { signal }) => {
+        if (!stall) return new Response("ffmpeg version 6.1");
+        started.resolve(signal);
+        if (stage === "headers") {
+          return new Promise((_, reject) =>
+            signal.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            }),
+          );
+        }
+        return new Response(new ReadableStream({}));
+      },
+    });
+    const task = h.run();
+    const signal = await started.promise;
+    await tick();
+    t.mock.timers.tick(60_000);
+    assert.ok(signal.aborted);
+    await assert.rejects(task, /ffmpeg.*タイムアウト/);
+    assert.deepEqual(h.windows, ["open", "close"]);
+    assert.deepEqual(fs.readdirSync(h.binPath), []);
+    stall = false;
+    await h.run();
+    assert.deepEqual(h.windows, ["open", "close", "open", "close"]);
+  });
+}
+
+test("activity extends the idle deadline even without a content length", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const started = deferred();
+  const h = assetHarness(t, {
+    fetch: async (_, { signal }) =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            started.resolve({ controller, signal });
+          },
+        }),
+      ),
+  });
+  cache(h, "ffprobe");
+  const task = h.run();
+  const { controller, signal } = await started.promise;
+  await tick();
+  t.mock.timers.tick(45_000);
+  controller.enqueue(Buffer.from("ffmpeg version 6.1"));
+  await tick();
+  t.mock.timers.tick(45_000);
+  assert.equal(signal.aborted, false);
+  controller.close();
+  await task;
+  t.mock.timers.tick(60_000);
+  assert.equal(signal.aborted, false);
+});
+
+test("unknown lengths reset progress for each binary until publication", async (t) => {
+  const h = assetHarness(t);
+  await h.run();
+  assert.deepEqual(
+    h.progress.map(({ name, progress }) => [name, progress]),
+    [
+      ["ffmpeg", null],
+      ["ffmpeg", 1],
+      ["ffprobe", null],
+      ["ffprobe", 1],
+    ],
+  );
+});
 
 test("valid cached binaries skip downloads and the preparation window", async (t) => {
   const harness = assetHarness(t);
