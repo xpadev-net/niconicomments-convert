@@ -5,8 +5,7 @@ import * as path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream } from "node:stream/web";
-import type { Dispatcher } from "undici";
-import { EnvHttpProxyAgent } from "undici";
+import { type Dispatcher, EnvHttpProxyAgent, fetch } from "undici";
 import {
   closeBinaryDownloaderWindow,
   createBinaryDownloaderWindow,
@@ -22,26 +21,22 @@ const ext = process.platform === "win32" ? ".exe" : "";
 const ffmpegPath = path.join(binPath, `ffmpeg${ext}`);
 const ffprobePath = path.join(binPath, `ffprobe${ext}`);
 let proxyDispatcher: Dispatcher | undefined;
-type UndiciRequestInit = RequestInit & { dispatcher?: Dispatcher };
-// proxyDispatcher is intentionally cached for the process lifetime.
-// Proxy env-var changes after first use are not reflected.
-const getFetchInit = (): UndiciRequestInit => {
-  if (
-    !process.env.HTTP_PROXY &&
-    !process.env.HTTPS_PROXY &&
-    !process.env.http_proxy &&
-    !process.env.https_proxy &&
-    !process.env.ALL_PROXY &&
-    !process.env.all_proxy
-  ) {
+// Share the connection pool for the lifetime of the process.
+const getFetchInit = (): { dispatcher?: Dispatcher } => {
+  const env = process.env;
+  const fallback = env.all_proxy || env.ALL_PROXY;
+  const httpProxy = env.http_proxy || env.HTTP_PROXY || fallback;
+  const httpsProxy = env.https_proxy || env.HTTPS_PROXY || httpProxy;
+  if (!httpProxy && !httpsProxy) {
     return {};
   }
   if (!proxyDispatcher) {
     try {
-      proxyDispatcher = new EnvHttpProxyAgent();
-    } catch (error) {
-      console.warn("Failed to initialize proxy agent:", error);
-      return {};
+      // Use this package's fetch; Electron may bundle an incompatible dispatcher API.
+      proxyDispatcher = new EnvHttpProxyAgent({ httpProxy, httpsProxy });
+    } catch {
+      // Do not silently switch to a direct connection or expose credentials.
+      throw new Error("プロキシの設定を確認してください。");
     }
   }
   return { dispatcher: proxyDispatcher };
