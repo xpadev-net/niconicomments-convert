@@ -184,7 +184,7 @@ settings:
 overrides:
   '@tootallnate/once@<2.0.1': ^3.0.0
   tar@<7.5.22: ^8.0.0
-  node-gyp@12>tar: ^7.5.22
+  node-gyp@12>tar: ^8.0.0
   sqlite3@6>tar: ^7.5.22
   shell-quote@<1.11.0: ^1.11.0
   '@xmldom/xmldom@<0.8.15': ^0.8.15
@@ -4253,7 +4253,7 @@ snapshots:
       nopt: 9.0.0
       proc-log: 6.1.0
       semver: 7.8.5
-      tar: 7.5.24
+      tar: 8.1.10
       tinyglobby: 0.2.17
       undici: 6.29.1
       which: 6.0.1
